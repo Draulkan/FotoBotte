@@ -57,8 +57,9 @@ FPS             = 30      # pygame frame rate cap (camera also runs at ~30 fps)
 C_BLACK  = (10,  10,  10)    # near-black background
 C_WHITE  = (255, 255, 255)   # flash screen fill
 C_GRAY   = (160, 160, 160)   # hint text colour
-C_ACCENT = (230,  60,  80)   # pink-red used for countdown badge and smile prompt
-C_DARK   = (20,   20,  25)   # dark background behind review image
+C_ACCENT  = (230,  60,  80)   # pink-red used for countdown badge and smile prompt
+C_DARK    = (20,   20,  25)   # dark background behind review image
+C_YELLOW  = (255, 220,  50)   # arrow highlights in the print-copies dialog
 
 # ── Photo frame ───────────────────────────────────────────────────────────────
 # To use a custom frame: place a PNG file (RGBA, same aspect ratio as the capture)
@@ -128,6 +129,9 @@ class AppData:
         self.gif_next_tick   = 0.0     # monotonic time when the next frame should show
         self.last_saved_path = None    # Path of the printable file (strip or single JPEG)
         self.print_msg_until = 0.0     # monotonic time until print feedback message hides
+        self.print_dialog    = False   # True when the "how many copies?" overlay is shown
+        self.print_copies    = 1       # number of copies chosen in the dialog
+        self.print_pending   = None    # Path to print once dialog is confirmed
 
 
 # ─── Gallery data structures ──────────────────────────────────────────────────
@@ -152,6 +156,9 @@ class GalleryState:
         self.full_idx        = 0      # current frame index in fullscreen GIF
         self.full_next       = 0.0    # monotonic time when next GIF frame should show
         self.print_msg_until = 0.0    # monotonic time until print feedback message hides
+        self.print_dialog    = False  # True when the "how many copies?" overlay is shown
+        self.print_copies    = 1      # number of copies chosen in the dialog
+        self.print_pending   = None   # Path to print once dialog is confirmed
 
 
 # ─── Camera wrapper ───────────────────────────────────────────────────────────
@@ -555,6 +562,43 @@ class UI:
         self.screen.blit(bg,  (x, 20))
         self.screen.blit(msg, (x + pad, 20 + pad // 2))
 
+    def draw_print_dialog(self, copies: int):
+        """Overlay asking the user how many copies to print."""
+        # Semi-transparent dark backdrop
+        overlay = pygame.Surface((self.W, self.H), pygame.SRCALPHA)
+        overlay.fill((0, 0, 0, 170))
+        self.screen.blit(overlay, (0, 0))
+
+        box_w, box_h = 440, 250
+        box_x = (self.W - box_w) // 2
+        box_y = (self.H - box_h) // 2
+
+        # Box background
+        box = pygame.Surface((box_w, box_h), pygame.SRCALPHA)
+        box.fill((30, 30, 30, 230))
+        self.screen.blit(box, (box_x, box_y))
+
+        # Title
+        title = self.f_medium.render("Nombre de copies", True, C_WHITE)
+        self.screen.blit(title, (box_x + (box_w - title.get_width()) // 2, box_y + 24))
+
+        # Counter with arrows
+        arrow_up   = self.f_large.render("▲", True, C_YELLOW)
+        counter    = self.f_large.render(str(copies), True, C_WHITE)
+        arrow_down = self.f_large.render("▼", True, C_YELLOW)
+        cx = box_x + box_w // 2
+        self.screen.blit(arrow_up,   (cx - arrow_up.get_width()   // 2, box_y + 70))
+        self.screen.blit(counter,    (cx - counter.get_width()    // 2, box_y + 110))
+        self.screen.blit(arrow_down, (cx - arrow_down.get_width() // 2, box_y + 155))
+
+        # Confirm button label
+        confirm = self.f_small.render("[ ENTRÉE ou P = Imprimer ]", True, C_YELLOW)
+        self.screen.blit(confirm, (box_x + (box_w - confirm.get_width()) // 2, box_y + box_h - 52))
+
+        # Cancel hint
+        hint = self.f_small.render("ESC = Annuler", True, C_GRAY)
+        self.screen.blit(hint, (box_x + (box_w - hint.get_width()) // 2, box_y + box_h - 28))
+
     def draw_gallery_full(self, surf: pygame.Surface, is_gif: bool, filename: str):
         """Display one photo or GIF frame fullscreen with filename and navigation hints."""
         self.screen.fill(C_DARK)
@@ -629,6 +673,13 @@ class FotoBotte:
                     self.state = State.EXITING
                     return
                 if ev.key == pygame.K_ESCAPE:
+                    # If the print-copies dialog is open, ESC closes it, not the screen
+                    if self.state == State.REVIEW and self.data.print_dialog:
+                        self.data.print_dialog = False
+                        return
+                    if self.state == State.GALLERY and self.gallery.print_dialog:
+                        self.gallery.print_dialog = False
+                        return
                     if self.state == State.GALLERY:
                         if self.gallery.full_view:
                             self._gallery_close_full()   # fullscreen → grid
@@ -649,15 +700,30 @@ class FotoBotte:
                     elif ev.key == pygame.K_v:
                         self._open_gallery()    # open the gallery browser
                 elif self.state == State.REVIEW:
-                    if ev.key == pygame.K_p:
-                        self._print_current_review()   # print current photo/strip
+                    if self.data.print_dialog:
+                        if ev.key == pygame.K_UP:
+                            self.data.print_copies = min(9, self.data.print_copies + 1)
+                        elif ev.key == pygame.K_DOWN:
+                            self.data.print_copies = max(1, self.data.print_copies - 1)
+                        elif ev.key in (pygame.K_RETURN, pygame.K_KP_ENTER, pygame.K_p):
+                            self._confirm_print(self.data)
+                    elif ev.key == pygame.K_p:
+                        self._open_print_dialog(self.data, self.data.last_saved_path)
                     else:
                         self._end_review()             # any other key dismisses review
                 elif self.state == State.GALLERY:
                     g = self.gallery
                     if g.full_view:
-                        if ev.key == pygame.K_p:
-                            self._print_gallery_item()    # print current item
+                        if g.print_dialog:
+                            if ev.key == pygame.K_UP:
+                                g.print_copies = min(9, g.print_copies + 1)
+                            elif ev.key == pygame.K_DOWN:
+                                g.print_copies = max(1, g.print_copies - 1)
+                            elif ev.key in (pygame.K_RETURN, pygame.K_KP_ENTER, pygame.K_p):
+                                self._confirm_print(g)
+                            return
+                        elif ev.key == pygame.K_p:
+                            self._open_print_dialog_gallery()    # open dialog for gallery item
                         elif ev.key == pygame.K_LEFT and g.selected > 0:
                             g.selected -= 1
                             self._gallery_open_full()     # previous item
@@ -681,11 +747,13 @@ class FotoBotte:
                 if self.state == State.IDLE:
                     self._begin("strip")        # tap anywhere to start strip
                 elif self.state == State.REVIEW:
-                    self._end_review()          # tap to dismiss review
+                    if not self.data.print_dialog:   # ignore tap while dialog is open
+                        self._end_review()          # tap to dismiss review
                 elif self.state == State.GALLERY:
                     g = self.gallery
                     if g.full_view:
-                        self._gallery_close_full()   # tap to return to grid
+                        if not g.print_dialog:       # ignore tap while dialog is open
+                            self._gallery_close_full()   # tap to return to grid
                     else:
                         hit = self._gallery_hit_test(ev.pos)
                         if hit is not None:
@@ -897,9 +965,12 @@ class FotoBotte:
         the few seconds it takes to transfer the JPEG to the printer.
         """
         def _send():
+            import traceback
+            log = open(SCRIPT_DIR / "print.log", "a")
             try:
                 ready      = self._prepare_for_print(path)
                 jpeg_bytes = ready.read_bytes()   # entire JPEG into memory (≤1.5 MB)
+                log.write(f"[print] sending {len(jpeg_bytes)} bytes from {path}\n")
 
                 # IPP value-tag constants (RFC 8011 §5.1)
                 T_CHARSET  = 0x47
@@ -934,36 +1005,50 @@ class FotoBotte:
                      'Content-Length': str(len(ipp_body))},
                 )
                 resp = conn.getresponse()
-                resp.read()   # drain response so connection can be reused/closed cleanly
+                body = resp.read()   # drain response so connection can be reused/closed cleanly
                 conn.close()
+                # Parse IPP status code from first 8 bytes: version(2) status(2) req-id(4)
+                status = int.from_bytes(body[2:4], 'big') if len(body) >= 4 else -1
+                log.write(f"[print] HTTP {resp.status}, IPP status 0x{status:04x}\n")
             except Exception:
-                pass   # printer unavailable or ipp-usb not running – silently ignore
+                log.write(f"[print] exception:\n{traceback.format_exc()}\n")
+            finally:
+                log.close()
 
         threading.Thread(target=_send, daemon=True).start()
 
-    def _print_current_review(self):
-        """Print the photo/strip shown in the current review screen."""
-        path = self.data.last_saved_path
+    def _open_print_dialog(self, holder, path):
+        """Open the print-copies dialog on *holder* (AppData or GalleryState)."""
         if path and path.exists():
-            self._print_file(path)
-            self.data.print_msg_until = time.monotonic() + PRINT_MSG_SECS
+            holder.print_pending = path
+            holder.print_copies  = 1
+            holder.print_dialog  = True
 
-    def _print_gallery_item(self):
-        """Print the item currently shown in gallery fullscreen.
-        GIFs are exported as a JPEG of the current frame before printing."""
+    def _open_print_dialog_gallery(self):
+        """Resolve the gallery item path then open the print-copies dialog."""
         g    = self.gallery
         item = g.items[g.selected]
         if not item.is_gif:
-            self._print_file(item.path)
+            self._open_print_dialog(g, item.path)
         else:
-            # Extract the current GIF frame and save to a temp JPEG for printing
+            # Export current GIF frame to a temp JPEG so we have a plain Path
             surf, _ = g.full_surfs[g.full_idx]
             arr     = pygame.surfarray.array3d(surf).transpose(1, 0, 2)
             img     = Image.fromarray(arr)
             with tempfile.NamedTemporaryFile(suffix=".jpg", delete=False) as tmp:
                 img.save(tmp.name, "JPEG", quality=92)
-                self._print_file(Path(tmp.name))
-        g.print_msg_until = time.monotonic() + PRINT_MSG_SECS
+            self._open_print_dialog(g, Path(tmp.name))
+
+    def _confirm_print(self, holder):
+        """Send the pending print job *copies* times, then close the dialog."""
+        path   = holder.print_pending
+        copies = holder.print_copies
+        if path and path.exists():
+            for _ in range(copies):
+                self._print_file(path)
+            holder.print_msg_until = time.monotonic() + PRINT_MSG_SECS
+        holder.print_dialog  = False
+        holder.print_pending = None
 
     # ── Gallery ──────────────────────────────────────────────────────────────
 
@@ -1109,8 +1194,10 @@ class FotoBotte:
                 self.ui.draw_review(surf)
             elif self.data.review_surface:
                 self.ui.draw_review(self.data.review_surface)
-            # Print feedback badge (shown after P is pressed)
-            if time.monotonic() < self.data.print_msg_until:
+            # Print feedback badge or copies dialog (mutually exclusive)
+            if self.data.print_dialog:
+                self.ui.draw_print_dialog(self.data.print_copies)
+            elif time.monotonic() < self.data.print_msg_until:
                 self.ui.draw_print_feedback()
 
         elif self.state == State.GALLERY:
@@ -1122,7 +1209,9 @@ class FotoBotte:
                     item.is_gif,
                     item.path.name,
                 )
-                if time.monotonic() < g.print_msg_until:
+                if g.print_dialog:
+                    self.ui.draw_print_dialog(g.print_copies)
+                elif time.monotonic() < g.print_msg_until:
                     self.ui.draw_print_feedback()
             else:
                 self.ui.draw_gallery_grid(

@@ -19,7 +19,7 @@ python3 fotobotte.py
 | `G` | Take 4-photo animated GIF |
 | `S` | Take a single photo |
 | `V` | Open gallery |
-| `P` (review or gallery fullscreen) | Print current photo/strip/GIF frame |
+| `P` (review or gallery fullscreen) | Open print dialog (choose number of copies) |
 | `ESC` / `Q` | Quit |
 
 ## Hardware
@@ -104,11 +104,16 @@ The app bypasses CUPS entirely. `ipp-usb` exposes the printer as a local IPP ser
 
 **Why bypass CUPS**: The auto-configured CUPS queue uses the `implicitclass://` backend (managed by `cups-browsed`), which invokes `gstoraster` as a filter. `gstoraster` fails with "Can't detect file type" on every job. Direct IPP sidesteps the entire CUPS filter chain.
 
+### Print dialog (copy count)
+Pressing `P` opens an overlay dialog. `↑`/`↓` to choose 1–9 copies, then `ENTRÉE` or `P` again to confirm, `ESC` to cancel. Each copy is sent as a separate IPP job.
+
 ### Critical gotchas
 - **Do not pass `dpi=(300, 300)` to `canvas.save()`** — Pillow embeds a DPI tag in the JPEG that causes the SELPHY to return IPP error `0x0411` (document-format-error).
 - **Do not pass a `media` keyword in the IPP job-attributes group** — it triggers the same `0x0411` error. The printer uses the loaded paper automatically.
-- **`usblp` kernel driver races with `ipp-usb`**: On some boot/reconnect cycles `usblp` claims the printer first, and ipp-usb exits with "Device doesn't implement print or scan service". Fix: `echo "1-2:1.0" | sudo tee /sys/bus/usb/drivers/usblp/unbind` then `sudo systemctl restart ipp-usb`. To prevent permanently: `echo "blacklist usblp" | sudo tee /etc/modprobe.d/blacklist-usblp.conf`.
+- **`usblp` kernel driver races with `ipp-usb`**: On some boot/reconnect cycles `usblp` claims the printer first, and ipp-usb exits. Fix: blacklist the module permanently (already done): `echo "blacklist usblp" | sudo tee /etc/modprobe.d/blacklist-usblp.conf`. Then `sudo systemctl restart ipp-usb`.
+- **ipp-usb `libusb_set_configuration: Entity not found`**: ipp-usb sees the printer but can't claim the USB interface. Caused by a bad USB cable (kernel logs show `error -71` / EPROTO). **Replace the USB cable.** A charge-only or low-quality cable causes this.
 - **ipp-usb port**: always `localhost:60000` (first port in the 60000–65535 range).
+- **Diagnosing print failures**: the app writes a `print.log` in the project root when logging is enabled. Check IPP status codes there. `ConnectionRefusedError` means ipp-usb is not running; run `sudo systemctl restart ipp-usb` and check `sudo ipp-usb check`.
 
 ### Image preparation
 Before sending, `_prepare_for_print()` letterboxes the image onto a white postcard canvas:
@@ -123,5 +128,5 @@ Before sending, `_prepare_for_print()` letterboxes the image onto a white postca
 | `G` | Take 4-photo animated GIF |
 | `S` | Take a single photo |
 | `V` | Open gallery |
-| `P` (in review or gallery fullscreen) | Print current photo/strip |
+| `P` (in review or gallery fullscreen) | Open print dialog (choose copies, confirm with ENTRÉE or P) |
 | `ESC` / `Q` | Quit |
