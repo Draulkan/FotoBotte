@@ -1,0 +1,7 @@
+# FotoBotte – system packages (install via apt, not pip)
+# sudo apt install python3-picamera2 python3-pygame python3-pil python3-numpy
+
+picamera2>=0.3.0
+pygame>=2.0.0
+Pillow>=9.0.0
+numpy>=1.21.0

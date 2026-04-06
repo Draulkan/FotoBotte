@@ -1,0 +1,6 @@
+photos/
+gifs/
+__pycache__/
+*.pyc
+frame.png
+.claude/
