@@ -1,5 +1,7 @@
 # FotoBotte – Photobooth for Raspberry Pi 5
 
+**Repository**: https://github.com/Draulkan/FotoBotte
+
 ## Project overview
 Fullscreen photobooth application using picamera2 (Camera Module 3) and pygame.
 Single-file implementation: `fotobotte.py`.
